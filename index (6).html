@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Ground Level Checker - Camera</title>
+<meta name="theme-color" content="#0f172a">
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,Arial;background:#0f172a;color:#fff;text-align:center}
+header{padding:14px}h1{margin:0;font-size:22px}p{opacity:.85}
+#wrap{position:relative;width:100%;max-width:560px;margin:auto;aspect-ratio:3/4;background:#000;overflow:hidden}
+video,canvas#overlay{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+canvas#overlay{pointer-events:none}
+#status{font-size:28px;font-weight:800;padding:14px}
+.ok{color:#22c55e}.bad{color:#f59e0b}.wait{color:#e2e8f0}
+#info{font-size:16px;line-height:1.6;padding:0 14px 10px}
+button{background:#22c55e;color:#fff;border:0;padding:15px 22px;margin:6px;border-radius:14px;font-size:17px;font-weight:700}
+button.alt{background:#334155}
+</style></head><body>
+<header><h1>📐 Ground Level Checker</h1><p>Point camera at ground, tiles, concrete edge or wall bottom. App detects lines + true level.</p></header>
+<div id="wrap"><video id="v" playsinline autoplay muted></video><canvas id="overlay"></canvas></div>
+<div id="status" class="wait">Tap Start Camera</div>
+<div id="info">Roll: --° &nbsp; Detected line: --°<br>Hold phone steady. Best on tile lines / straight edges.</div>
+<button id="start">📷 Start Camera</button>
+<button id="flip" class="alt">Flip Camera</button>
+<button id="cal" class="alt">Calibrate Zero</button>
+<p style="padding:12px">Green line = true level<br>Yellow line = line detected by camera<br>They match = LEVEL ✅</p>
+<script>
+let stream=null,facing='environment',roll=0,pitch=0,offset=0,detected=null;
+const v=document.getElementById('v'),c=document.getElementById('overlay'),ctx=c.getContext('2d');
+const statusEl=document.getElementById('status'),info=document.getElementById('info');
+const work=document.createElement('canvas');work.width=160;work.height=213;const wctx=work.getContext('2d',{willReadFrequently:true});
+
+async function startCam(){
+ try{
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing},audio:false});
+  v.srcObject=stream; await v.play();
+  if(typeof DeviceOrientationEvent!=='undefined' && DeviceOrientationEvent.requestPermission){
+    try{await DeviceOrientationEvent.requestPermission()}catch(e){}
+  }
+  statusEl.textContent='Detecting...';requestAnimationFrame(loop);
+ }catch(e){statusEl.textContent='Camera blocked. Open in Chrome HTTPS / GitHub Pages and allow camera.';statusEl.className='bad'}
+}
+document.getElementById('start').onclick=startCam;
+document.getElementById('flip').onclick=()=>{facing=facing==='environment'?'user':'environment';startCam()};
+document.getElementById('cal').onclick=()=>{offset=roll;alert('Calibrated. Now check ground.')};
+window.addEventListener('deviceorientation',e=>{ if(e.gamma!==null){roll=e.gamma-offset;pitch=e.beta} });
+
+function detectLine(){
+ if(v.readyState<2)return null;
+ wctx.drawImage(v,0,0,work.width,work.height);
+ let img;try{img=wctx.getImageData(0,0,work.width,work.height)}catch(e){return null}
+ let d=img.data,W=work.width,H=work.height,gray=new Float32Array(W*H);
+ for(let i=0;i<W*H;i++)gray[i]=(d[i*4]+d[i*4+1]+d[i*4+2])/3;
+ // Score near-horizontal lines at different angles using edge strength
+ let best=null;
+ for(let ang=-30;ang<=30;ang+=2){
+   let rad=ang*Math.PI/180,score=0,count=0;
+   for(let y=20;y<H-20;y+=4)for(let x=10;x<W-10;x+=4){
+     // edge vertical gradient = horizontal edge
+     let g=Math.abs(gray[(y+1)*W+x]-gray[(y-1)*W+x]);
+     if(g>28){ // reward if point lies near a line with this angle through center-ish bands
+       score+=g;count++;
+     }
+   }
+   // simpler: use gradient orientation histogram
+ }
+ // Gradient orientation histogram for near-horizontal edges
+ let bins={};
+ for(let y=2;y<H-2;y++)for(let x=2;x<W-2;x++){
+   let gx=gray[y*W+x+1]-gray[y*W+x-1], gy=gray[(y+1)*W+x]-gray[(y-1)*W+x];
+   let mag=Math.hypot(gx,gy); if(mag<35)continue;
+   let edgeAng=Math.atan2(gy,gx)*180/Math.PI+90; // direction of edge
+   while(edgeAng>90)edgeAng-=180; while(edgeAng<-90)edgeAng+=180;
+   if(Math.abs(edgeAng)>35)continue;
+   let b=Math.round(edgeAng/2)*2; bins[b]=(bins[b]||0)+mag;
+ }
+ let top=Object.entries(bins).sort((a,b)=>b[1]-a[1])[0];
+ if(!top||top[1]<800)return null;
+ return parseFloat(top[0]);
+}
+
+let frame=0;
+function loop(){
+ frame++;
+ let r=c.getBoundingClientRect(); if(c.width!==r.width){c.width=r.width;c.height=r.height}
+ ctx.clearRect(0,0,c.width,c.height);
+ let cx=c.width/2,cy=c.height/2,L=c.width*0.45;
+ // grid
+ ctx.strokeStyle='rgba(255,255,255,.35)';ctx.lineWidth=1;
+ ctx.beginPath();ctx.moveTo(cx,0);ctx.lineTo(cx,c.height);ctx.moveTo(0,cy);ctx.lineTo(c.width,cy);ctx.stroke();
+ // true level line: rotate opposite roll
+ let a=-roll*Math.PI/180;
+ ctx.strokeStyle='#22c55e';ctx.lineWidth=4;ctx.beginPath();
+ ctx.moveTo(cx-Math.cos(a)*L,cy-Math.sin(a)*L);ctx.lineTo(cx+Math.cos(a)*L,cy+Math.sin(a)*L);ctx.stroke();
+ if(frame%12===0)detected=detectLine();
+ if(detected!==null){
+   let da=detected*Math.PI/180;
+   ctx.strokeStyle='#facc15';ctx.lineWidth=4;ctx.setLineDash([10,8]);ctx.beginPath();
+   ctx.moveTo(cx-Math.cos(da)*L,cy-Math.sin(da)*L+40);ctx.lineTo(cx+Math.cos(da)*L,cy+Math.sin(da)*L+40);ctx.stroke();ctx.setLineDash([]);
+ }
+ let diff=detected===null?null:Math.abs(detected-(-roll));
+ // Normalize diff
+ if(diff!==null&&diff>90)diff=180-diff;
+ if(Math.abs(roll)<1.5 && (diff===null||diff<3)){statusEl.textContent='LEVEL ✅ CORRECT';statusEl.className='ok'}
+ else if(roll>1.5){statusEl.textContent='TILTED RIGHT ↘';statusEl.className='bad'}
+ else if(roll<-1.5){statusEl.textContent='TILTED LEFT ↙';statusEl.className='bad'}
+ else{statusEl.textContent='Almost level...';statusEl.className='wait'}
+ info.innerHTML=`Phone roll: <b>${roll.toFixed(1)}°</b> &nbsp; Pitch: ${pitch?pitch.toFixed(0):'--'}°<br>`+
+   (detected===null?'Camera line: <b>not detected</b> - point at tile/concrete edge':`Camera detected line: <b>${detected.toFixed(1)}°</b> &nbsp; Difference: <b>${diff.toFixed(1)}°</b>`);
+ requestAnimationFrame(loop);
+}
+</script></body></html>
